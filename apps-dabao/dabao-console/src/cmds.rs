@@ -102,6 +102,8 @@ mod touch;
 use touch::*;
 mod bio;
 use bio::*;
+mod humbled;
+use humbled::*;
 
 pub struct CmdEnv {
     common_env: CommonEnv,
@@ -116,6 +118,7 @@ pub struct CmdEnv {
     ws2812_cmd: Ws2812,
     touch_cmd: Touch,
     bio: BioLoader,
+    humbled: HumbledCmd,
 }
 impl CmdEnv {
     pub fn new(xns: &xous_names::XousNames, echo: Arc<AtomicBool>) -> CmdEnv {
@@ -147,6 +150,7 @@ impl CmdEnv {
             ws2812_cmd: Ws2812::new(),
             touch_cmd: Touch::new(),
             bio: BioLoader::new(),
+            humbled: HumbledCmd::new(),
         }
     }
 
@@ -177,6 +181,7 @@ impl CmdEnv {
             &mut self.ws2812_cmd,
             &mut self.touch_cmd,
             &mut self.bio,
+            &mut self.humbled,
         ];
 
         if let Some(cmdline) = maybe_cmdline {
