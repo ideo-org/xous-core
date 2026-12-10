@@ -135,6 +135,7 @@ members = [
   "bao1x-boot/boot-updater",
   "apps-dabao/helloworld",
   "apps-dabao/dabao-console",
+  "apps-dabao/humbled-enclave",
   "services/swaptest1",
   "services/swaptest2",
   "apps-dabao/bio-stream",

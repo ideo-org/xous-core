@@ -1,5 +1,8 @@
 use core::num::NonZeroU8;
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
 use api::*;
 use num_traits::*;
@@ -24,6 +27,56 @@ pub(crate) fn main_hosted() -> ! {
     // statement)
     let mut fido_listener_pid: Option<NonZeroU8> = None;
     let mut fido_rx_queue = VecDeque::<[u8; 64]>::new();
+
+    // Optional TCP HID bridge for `dabao-emu` hosted mode (`127.0.0.1:6197`)
+    let tcp_client: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
+    let tcp_rx_queue: Arc<Mutex<VecDeque<[u8; 64]>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let tcp_client_bg = tcp_client.clone();
+    let tcp_rx_bg = tcp_rx_queue.clone();
+    std::thread::spawn(move || {
+        let port = std::env::var("HUMBLED_DABAO_EMU_PORT").unwrap_or_else(|_| "6197".to_string());
+        let addr = format!("127.0.0.1:{port}");
+        let listener = match TcpListener::bind(&addr) {
+            Ok(l) => {
+                log::info!("usb-bao1x hosted HID TCP bridge listening on {addr}");
+                l
+            }
+            Err(e) => {
+                log::warn!("usb-bao1x hosted HID TCP bridge failed to bind {addr}: {e}");
+                return;
+            }
+        };
+        let host_conn = xous::connect(usbdev_sid).ok();
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
+            if let Ok(writer) = stream.try_clone() {
+                if let Ok(mut guard) = tcp_client_bg.lock() {
+                    *guard = Some(writer);
+                }
+            }
+            let mut reader = stream;
+            let mut pkt = [0u8; 64];
+            loop {
+                match reader.read_exact(&mut pkt) {
+                    Ok(()) => {
+                        if let Ok(mut q) = tcp_rx_bg.lock() {
+                            q.push_back(pkt);
+                        }
+                        if let Some(cid) = host_conn {
+                            let _ = xous::send_message(
+                                cid,
+                                xous::Message::new_scalar(Opcode::UsbIrqHandler.to_usize().unwrap(), 0, 0, 0, 0),
+                            );
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Ok(mut guard) = tcp_client_bg.lock() {
+                *guard = None;
+            }
+        }
+    });
 
     loop {
         let mut msg = xous::receive_message(usbdev_sid).unwrap();
@@ -60,6 +113,12 @@ pub(crate) fn main_hosted() -> ! {
                     // indicate the problem
                 }
                 if fido_listener_pid == msg.sender.pid() {
+                    // Drain any packets queued from the hosted TCP HID bridge
+                    if let Ok(mut tq) = tcp_rx_queue.lock() {
+                        while let Some(pkt) = tq.pop_front() {
+                            fido_rx_queue.push_back(pkt);
+                        }
+                    }
                     // preferentially pull from the rx queue if it has elements
                     if let Some(data) = fido_rx_queue.pop_front() {
                         log::debug!(
@@ -114,13 +173,40 @@ pub(crate) fn main_hosted() -> ! {
                     assert_eq!(u2f_ipc.code, U2fCode::Tx, "Expected U2fCode::Tx in wrapper");
                     u2f_msg.packet.copy_from_slice(&u2f_ipc.data);
                     log::debug!("sent U2F packet {:x?}", u2f_ipc.data);
+                    if let Ok(mut guard) = tcp_client.lock() {
+                        if let Some(ref mut stream) = *guard {
+                            if stream.write_all(&u2f_ipc.data).is_err() {
+                                *guard = None;
+                            } else {
+                                let _ = stream.flush();
+                            }
+                        }
+                    }
                     u2f_ipc.code = U2fCode::TxAck;
                 } else {
                     u2f_ipc.code = U2fCode::Denied;
                 }
                 buffer.replace(u2f_ipc).unwrap();
             }
-            Some(Opcode::UsbIrqHandler) => {}
+            Some(Opcode::UsbIrqHandler) => {
+                if let Ok(mut tq) = tcp_rx_queue.lock() {
+                    while let Some(pkt) = tq.pop_front() {
+                        fido_rx_queue.push_back(pkt);
+                    }
+                }
+                if fido_listener.is_some() && !fido_rx_queue.is_empty() {
+                    if let (Some(mut listener), Some(data)) = (fido_listener.take(), fido_rx_queue.pop_front()) {
+                        let mut response = unsafe {
+                            Buffer::from_memory_message_mut(listener.body.memory_message_mut().unwrap())
+                        };
+                        let mut buf = response.to_original::<U2fMsgIpc, _>().unwrap();
+                        assert_eq!(buf.code, U2fCode::RxWait, "Expected U2fcode::RxWait in wrapper");
+                        buf.data.copy_from_slice(&data);
+                        buf.code = U2fCode::RxAck;
+                        response.replace(buf).unwrap();
+                    }
+                }
+            }
             Some(Opcode::SwitchCores) => msg_blocking_scalar_unpack!(msg, _core, _, _, _, {
                 xous::return_scalar(msg.sender, 0).unwrap();
             }),
@@ -138,7 +224,8 @@ pub(crate) fn main_hosted() -> ! {
                 xous::return_scalar2(msg.sender, 1, 0).expect("couldn't return status");
             }),
             Some(Opcode::LinkStatus) => msg_blocking_scalar_unpack!(msg, _, _, _, _, {
-                xous::return_scalar(msg.sender, 0).unwrap();
+                // Return Scalar5 with code=2 (UsbDeviceState::Configured) in hosted mode
+                xous::return_scalar5(msg.sender, 0, 2, 0, 0, 0).unwrap();
             }),
             Some(Opcode::SendKeyCode) => {
                 xous::return_scalar(msg.sender, 1).unwrap();

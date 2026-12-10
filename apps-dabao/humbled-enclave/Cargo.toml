@@ -1,0 +1,44 @@
+[package]
+name = "humbled-enclave"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+xous = "0.9.71"
+xous-names = { package = "xous-api-names", version = "0.9.72" }
+ticktimer = { package = "xous-api-ticktimer", version = "0.9.71" }
+log-server = { package = "xous-api-log", version = "0.1.70" }
+log = "0.4.14"
+utralib = { version = "0.1.27", optional = true, default-features = false }
+bao1x-api = { path = "../../libs/bao1x-api" }
+bao1x-hal = { path = "../../libs/bao1x-hal", features = ["std"], optional = true }
+bao1x-hal-service = { path = "../../services/bao1x-hal-service", optional = true }
+bao1x-emu = { path = "../../services/bao1x-emu", optional = true }
+usb-bao1x = { path = "../../services/usb-bao1x" }
+keystore = { path = "../../services/keystore" }
+crc32fast = "1.5.0"
+humbled-bao-xous = { path = "../../../../firmware/bao-xous" }
+
+[features]
+bao1x = ["utralib/bao1x", "usb-bao1x/bao1x"]
+board-dabao = [
+    "utralib/std",
+    "bao1x-hal-service/board-dabao",
+    "bao1x-hal/board-dabao",
+    "usb-bao1x/board-dabao",
+    "keystore/board-dabao",
+]
+hosted-dabao = [
+    "utralib/hosted",
+    "utralib/std",
+    "usb-bao1x/hosted",
+    "keystore/hosted-baosec",
+]
+hosted-baosec = [
+    "utralib/hosted",
+    "utralib/std",
+    "bao1x-emu",
+    "usb-bao1x/hosted-baosec",
+    "keystore/hosted-baosec",
+]
+default = []

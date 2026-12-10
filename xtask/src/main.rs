@@ -205,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // extract features, and especially track language features
     let features = get_flag("--feature")?;
 
-    setup_curve25519_backend(&features);
+    setup_curve25519_backend(&features, env::args().nth(1).as_deref());
 
     let mut language_set = false;
     for feature in features {
@@ -436,6 +436,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .add_feature("tls")
                 // .add_feature("test-rekey")
                 .add_apps(&get_cratespecs());
+        }
+        Some("dabao-emu") => {
+            let bao_pkgs = [
+                "xous-ticktimer",
+                "keystore",
+                "xous-log",
+                "xous-names",
+                "usb-bao1x",
+                "bao1x-emu",
+                "modals",
+                "humbled-enclave",
+            ];
+            builder
+                .target_hosted_baosec()
+                .add_services(&bao_pkgs)
+                .add_apps(&get_cratespecs());
+
+            unsafe {
+                std::env::set_var("UUID", "1234567812345678123456781234567812345678123456781234567812345678");
+            }
         }
         Some("baosec-emu") => {
             let bao_pkgs = [
@@ -1307,13 +1327,17 @@ fn get_flag(flag: &str) -> Result<Vec<String>, DynError> {
     Ok(list)
 }
 
-fn setup_curve25519_backend(features: &Vec<String>) {
+fn setup_curve25519_backend(features: &Vec<String>, task: Option<&str>) {
     // Determine workspace root (xtask assumed to be in subdir)
     let workspace_root = locate_workspace_root().expect("Failed to find workspace root");
     let config_path = workspace_root.join(".cargo/config.toml");
 
-    // assume that the system has the curve25519 accelerator if it's not the vexii-test config
-    let has_accelerator = !features.contains(&"vexii-test".to_string());
+    // Baochip-1x (dabao / baosec / baosor / bao1x) and vexii-test do not have Precursor's Curve25519 engine
+    let is_bao1x_task = matches!(task, Some("dabao" | "baosec" | "baosor" | "bao1x"));
+    let has_accelerator = !is_bao1x_task
+        && !features.contains(&"vexii-test".to_string())
+        && !features.contains(&"bao1x".to_string())
+        && !features.contains(&"board-dabao".to_string());
 
     // Desired cfg value
     let desired_cfg = if has_accelerator {

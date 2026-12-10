@@ -26,5 +26,5 @@ xous-api-susres = { path = "../../api/xous-api-susres" }
 minifb = "0.26.0"
 
 [features]
-hosted-baosec = []
+hosted-baosec = ["ux-api/hosted-baosec"]
 default = ["hosted-baosec"]

@@ -901,8 +901,12 @@ impl Builder {
             return Err("Target unknown: please check your UTRA target".into());
         }
 
-        crate::utils::ensure_compiler(&self.target.as_deref(), false, false)?;
-        crate::utils::ensure_kernel_compiler(&self.target_kernel.as_deref(), false)?;
+        if self.target.is_some() {
+            crate::utils::ensure_compiler(&self.target.as_deref(), false, false)?;
+        }
+        if self.target_kernel.is_some() {
+            crate::utils::ensure_kernel_compiler(&self.target_kernel.as_deref(), false)?;
+        }
         self.locale_override(); // apply the locale override
 
         // ------ build the services & apps ------
