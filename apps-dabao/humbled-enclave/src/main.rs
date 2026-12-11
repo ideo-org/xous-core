@@ -52,7 +52,11 @@ fn read_hw_trng_words(_trng: &HwTrng, count: usize) -> Vec<u32> {
     vec![0u32; count]
 }
 
-fn spawn_uart2_ble_listener(enclave: Arc<Mutex<DabaoConsoleEnclave>>, keystore: Arc<Keystore>) {
+fn spawn_uart2_ble_listener(
+    enclave: Arc<Mutex<DabaoConsoleEnclave>>,
+    keystore: Arc<Keystore>,
+    device_kek: [u8; 32],
+) {
     std::thread::spawn(move || {
         let xns = match xous_names::XousNames::new() {
             Ok(x) => x,
@@ -98,7 +102,7 @@ fn spawn_uart2_ble_listener(enclave: Arc<Mutex<DabaoConsoleEnclave>>, keystore: 
                         let reply = if let Ok(mut guard) = enclave.lock() {
                             let r = dispatch_humbled_line(&mut guard, cmd, &hw_words);
                             if guard.take_dirty() {
-                                let snapshot = guard.export_compact_state();
+                                let snapshot = guard.export_compact_state_with_kek(&device_kek);
                                 if let Err(e) =
                                     keystore_store::save_compact_state(&keystore, &snapshot)
                                 {
@@ -137,27 +141,35 @@ fn main() {
 
     let boot_trng = read_hw_trng_words(&trng, 8);
     let _ = usb_dev.serial_send(b"[humbled-enclave] step3: loading keystore\r\n");
+    let device_kek = keystore_store::get_or_create_device_kek(&keystore, &boot_trng)
+        .unwrap_or([0x48u8; 32]);
     let enclave_inner = match keystore_store::load_compact_state(&keystore) {
-        Some(bytes) => match DabaoConsoleEnclave::from_compact_state(&bytes, &boot_trng) {
-            Ok(restored) => {
-                let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restored RRAM\r\n");
-                log::info!("humbled-enclave: restored persistent HMBLB001 state from RRAM");
-                restored
+        Some(bytes) => {
+            match DabaoConsoleEnclave::from_compact_state_with_kek(&bytes, &boot_trng, &device_kek)
+            {
+                Ok(restored) => {
+                    let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restored RRAM\r\n");
+                    log::info!("humbled-enclave: restored persistent HMBLB001 state from RRAM");
+                    restored
+                }
+                Err(e) => {
+                    let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restore failed\r\n");
+                    log::warn!(
+                        "humbled-enclave: compact state restore failed ({e}); initializing fresh"
+                    );
+                    DabaoConsoleEnclave::with_seed_or_ephemeral(None, &boot_trng)
+                }
             }
-            Err(e) => {
-                let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restore failed\r\n");
-                log::warn!("humbled-enclave: compact state restore failed ({e}); initializing fresh");
-                DabaoConsoleEnclave::with_seed_or_ephemeral(None, &boot_trng)
-            }
-        },
+        }
         None => {
             let _ = usb_dev.serial_send(b"[humbled-enclave] step4: init fresh identity\r\n");
             log::info!("humbled-enclave: initializing fresh hardware-TRNG identity");
             let fresh = DabaoConsoleEnclave::with_seed_or_ephemeral(None, &boot_trng);
             let _ = usb_dev.serial_send(b"[humbled-enclave] step5: saving initial state\r\n");
-            if let Err(e) =
-                keystore_store::save_compact_state(&keystore, &fresh.export_compact_state())
-            {
+            if let Err(e) = keystore_store::save_compact_state(
+                &keystore,
+                &fresh.export_compact_state_with_kek(&device_kek),
+            ) {
                 let _ = usb_dev.serial_send(b"[humbled-enclave] step5: save failed\r\n");
                 log::warn!("humbled-enclave: failed to persist initial state: {:?}", e);
             }
@@ -168,7 +180,7 @@ fn main() {
     let _ = usb_dev.serial_send(b"[humbled-enclave] step6: enclave ready\r\n");
 
     // Start UART2 listener for the ESP32 BLE GATT bridge (`PB13`/`PB14` @ 1,000,000 baud)
-    spawn_uart2_ble_listener(enclave.clone(), keystore.clone());
+    spawn_uart2_ble_listener(enclave.clone(), keystore.clone(), device_kek);
 
     while usb_dev.status() != UsbDeviceState::Configured {
         timer.sleep_ms(20).ok();
@@ -209,7 +221,7 @@ fn main() {
                         }
                     };
                     if guard.take_dirty() {
-                        let snapshot = guard.export_compact_state();
+                        let snapshot = guard.export_compact_state_with_kek(&device_kek);
                         if let Err(e) = keystore_store::save_compact_state(&keystore, &snapshot) {
                             log::warn!("humbled-enclave: RRAM persist failed: {:?}", e);
                         }

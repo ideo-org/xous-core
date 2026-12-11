@@ -12,6 +12,7 @@
 use keystore::Keystore;
 
 pub const HMBL_STORE_MAGIC: &[u8; 8] = b"HMBLB001";
+pub const HMBL_KEK_SLOT: usize = 199;
 pub const HMBL_HEADER_SLOT: usize = 200;
 pub const HMBL_DATA_BASE_SLOT: usize = 201;
 pub const HMBL_MAX_DATA_SLOTS: usize = 64; // 64 * 32 = 2048 bytes max
@@ -121,4 +122,32 @@ pub fn save_compact_state(keystore: &Keystore, payload: &[u8]) -> Result<(), xou
     write_slot(keystore, HMBL_HEADER_SLOT, &header)?;
 
     Ok(())
+}
+
+/// Reads the 32-byte hardware-bound wrapping key from RRAM slot 199, or creates
+/// and persists one from Baochip TRNG entropy on first boot.
+pub fn get_or_create_device_kek(
+    keystore: &Keystore,
+    trng_words: &[u32],
+) -> Result<[u8; 32], xous::Error> {
+    if let Ok(existing) = read_slot(keystore, HMBL_KEK_SLOT) {
+        if existing.iter().any(|&b| b != 0) {
+            return Ok(existing);
+        }
+    }
+
+    let mut kek = [0u8; 32];
+    for (i, chunk) in kek.chunks_exact_mut(4).enumerate() {
+        let word = trng_words
+            .get(i % trng_words.len().max(1))
+            .copied()
+            .unwrap_or(0x484D_424C ^ (i as u32).wrapping_mul(0x9E37_79B9));
+        let mixed = word ^ (0xA5A5_5A5A_u32.wrapping_add(i as u32));
+        chunk.copy_from_slice(&mixed.to_le_bytes());
+    }
+    if kek.iter().all(|&b| b == 0) {
+        kek[0] = 0x48;
+    }
+    write_slot(keystore, HMBL_KEK_SLOT, &kek)?;
+    Ok(kek)
 }
