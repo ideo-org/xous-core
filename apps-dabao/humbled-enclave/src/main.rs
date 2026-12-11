@@ -131,32 +131,41 @@ fn main() {
     let timer = ticktimer::Ticktimer::new().expect("couldn't connect to Ticktimer");
     let keystore = Arc::new(Keystore::new(&xns));
     let usb_dev = UsbHid::new();
+    let _ = usb_dev.serial_send(b"[humbled-enclave] step1: UsbHid ready\r\n");
     let trng = init_trng(&xns);
+    let _ = usb_dev.serial_send(b"[humbled-enclave] step2: Trng ready\r\n");
 
     let boot_trng = read_hw_trng_words(&trng, 8);
+    let _ = usb_dev.serial_send(b"[humbled-enclave] step3: loading keystore\r\n");
     let enclave_inner = match keystore_store::load_compact_state(&keystore) {
         Some(bytes) => match DabaoConsoleEnclave::from_compact_state(&bytes, &boot_trng) {
             Ok(restored) => {
+                let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restored RRAM\r\n");
                 log::info!("humbled-enclave: restored persistent HMBLB001 state from RRAM");
                 restored
             }
             Err(e) => {
+                let _ = usb_dev.serial_send(b"[humbled-enclave] step4: restore failed\r\n");
                 log::warn!("humbled-enclave: compact state restore failed ({e}); initializing fresh");
                 DabaoConsoleEnclave::with_seed_or_ephemeral(None, &boot_trng)
             }
         },
         None => {
+            let _ = usb_dev.serial_send(b"[humbled-enclave] step4: init fresh identity\r\n");
             log::info!("humbled-enclave: initializing fresh hardware-TRNG identity");
             let fresh = DabaoConsoleEnclave::with_seed_or_ephemeral(None, &boot_trng);
+            let _ = usb_dev.serial_send(b"[humbled-enclave] step5: saving initial state\r\n");
             if let Err(e) =
                 keystore_store::save_compact_state(&keystore, &fresh.export_compact_state())
             {
+                let _ = usb_dev.serial_send(b"[humbled-enclave] step5: save failed\r\n");
                 log::warn!("humbled-enclave: failed to persist initial state: {:?}", e);
             }
             fresh
         }
     };
     let enclave = Arc::new(Mutex::new(enclave_inner));
+    let _ = usb_dev.serial_send(b"[humbled-enclave] step6: enclave ready\r\n");
 
     // Start UART2 listener for the ESP32 BLE GATT bridge (`PB13`/`PB14` @ 1,000,000 baud)
     spawn_uart2_ble_listener(enclave.clone(), keystore.clone());
@@ -164,13 +173,17 @@ fn main() {
     while usb_dev.status() != UsbDeviceState::Configured {
         timer.sleep_ms(20).ok();
     }
+    let _ = usb_dev.serial_send(b"[humbled-enclave] step7: USB HID loop active\r\n");
     log::info!("humbled-enclave: USB HID configured, entering HMBL-HID packet loop");
 
     let mut assembler = HidFrameAssembler::new();
 
     loop {
         let report = match usb_dev.u2f_wait_incoming() {
-            Ok(r) => r,
+            Ok(r) => {
+                let _ = usb_dev.serial_send(b"[humbled-enclave] rx u2f pkt\r\n");
+                r
+            }
             Err(xous::Error::Timeout) => continue,
             Err(e) => {
                 log::warn!("humbled-enclave: u2f_wait_incoming error: {:?}", e);
@@ -206,9 +219,14 @@ fn main() {
 
                 match encode_hid_packets(&resp_bytes) {
                     Ok(packets) => {
-                        for pkt in packets {
+                        for (idx, pkt) in packets.iter().enumerate() {
+                            if idx > 0 {
+                                // Pace multi-packet HID IN reports so usb-bao1x's IRQ
+                                // `write_report` doesn't overflow before the host polls.
+                                timer.sleep_ms(5).ok();
+                            }
                             let mut out = RawFidoReport::default();
-                            out.packet.copy_from_slice(&pkt);
+                            out.packet.copy_from_slice(pkt);
                             if let Err(e) = usb_dev.u2f_send(out) {
                                 log::warn!("humbled-enclave: u2f_send error: {:?}", e);
                                 break;
